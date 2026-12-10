@@ -13,7 +13,7 @@ const db = admin.firestore();
 
 const SITE = "https://aborigenstyles.com";
 // Webs a las que Stripe puede devolver al cliente. Cualquier otra vuelve a SITE.
-const isOurs = (o: unknown): o is string => typeof o === "string" && (o === SITE || o === "https://www.aborigenstyles.com" || /^http:\/\/localhost:\d+$/.test(o));
+const isOurs = (o: unknown): o is string => typeof o === "string" && (o === SITE || o === "https://www.aborigenstyles.com" || /^http:\/\/localhost:\d+$/.test(o) || /^https:\/\/aborigentienda--aborigen-99669\.[a-z0-9-]+\.hosted\.app$/.test(o)); // App Hosting, hasta tener el dominio propio
 
 const getStripe = (): any => new (Stripe as any)(process.env.SHOP_STRIPE_KEY!, { apiVersion: "2023-10-16" });
 

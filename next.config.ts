@@ -2,6 +2,8 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   images: {
+    // App Hosting apaga la reducción de fotos si esto no se indica de forma explícita
+    unoptimized: false,
     remotePatterns: [{ protocol: "https", hostname: "firebasestorage.googleapis.com" }],
   },
   // Las direcciones de la tienda antigua (Ionic) siguen funcionando: enlaces compartidos y Google
