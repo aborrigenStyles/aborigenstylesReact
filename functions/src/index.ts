@@ -13,7 +13,7 @@ const db = admin.firestore();
 
 const SITE = "https://aborigenstyles.com";
 // Webs a las que Stripe puede devolver al cliente. Cualquier otra vuelve a SITE.
-const isOurs = (o: unknown): o is string => typeof o === "string" && (o === SITE || o === "https://www.aborigenstyles.com" || /^http:\/\/localhost:\d+$/.test(o) || /^https:\/\/aborigentienda--aborigen-99669\.[a-z0-9-]+\.hosted\.app$/.test(o)); // App Hosting, hasta tener el dominio propio
+const isOurs = (o: unknown): o is string => typeof o === "string" && (o === SITE || o === "https://www.aborigenstyles.com" || /^http:\/\/localhost:\d+$/.test(o) || /^https:\/\/aborigenstylesdefinitivo--aborigen-99669\.[a-z0-9-]+\.hosted\.app$/.test(o)); // App Hosting, hasta tener el dominio propio
 
 const getStripe = (): any => new (Stripe as any)(process.env.SHOP_STRIPE_KEY!, { apiVersion: "2023-10-16" });
 
@@ -182,7 +182,7 @@ app.post("/v2/disenos/:carpeta", async (req: any, res: any) => {
   }
 });
 
-export const shop = onRequest({ cors: true, maxInstances: 10, memory: "512MiB", secrets: ["SHOP_STRIPE_KEY"] }, app as any);
+export const shop = onRequest({ invoker: "public", cors: true, maxInstances: 10, memory: "512MiB", secrets: ["SHOP_STRIPE_KEY"] }, app as any);
 
 // ---------- Confirmación de Stripe ----------
 
@@ -219,7 +219,7 @@ async function saveOrder(session: any) {
   }
 }
 
-export const shopWebhook = onRequest({ secrets: ["SHOP_STRIPE_KEY", "SHOP_STRIPE_WEBHOOK"] }, async (req: any, res: any) => {
+export const shopWebhook = onRequest({ invoker: "public", secrets: ["SHOP_STRIPE_KEY", "SHOP_STRIPE_WEBHOOK"] }, async (req: any, res: any) => {
   let event: any;
   try {
     event = getStripe().webhooks.constructEvent(req.rawBody, req.headers["stripe-signature"], process.env.SHOP_STRIPE_WEBHOOK!);
