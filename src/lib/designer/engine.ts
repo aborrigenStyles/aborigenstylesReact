@@ -15,7 +15,15 @@ const backdropFor = (color: string) => {
   return 0.3 * r + 0.59 * g + 0.11 * b < 0.45 ? "#7d93b8" : "#1e1e1e";
 };
 
-export type EngineEvents = { onSelect: (id: string | null) => void; onMove: (id: string, p: Placement) => void };
+export type EngineEvents = {
+  onSelect: (id: string | null) => void;
+  onMove: (id: string, p: Placement) => void;
+  /** Pellizco con dos dedos sobre la prenda: nuevo ancho (en unidades del modelo) y giro del diseño elegido. */
+  onTransform?: (id: string, width: number, rotation: number) => void;
+};
+
+/** Alto con el que se muestra cualquier prenda, venga en la escala que venga del programa 3D. */
+const MODEL_HEIGHT = 84;
 
 /** Escena 3D de la prenda. React le pasa las capas; el motor avisa cuando el cliente toca o arrastra una. */
 export class ShirtEngine {
@@ -40,6 +48,8 @@ export class ShirtEngine {
   private selected: string | null = null;
   private base = { color: "#ffffff", acid: false };
   private dragging: string | null = null;
+  private pointers = new Map<number, { x: number; y: number }>();
+  private pinch: { id: string; d0: number; a0: number; w0: number; r0: number } | null = null;
   private dirtyTexture = true;
   private dirtyView = true;
   private frame = 0;
@@ -93,7 +103,11 @@ export class ShirtEngine {
     const group = await new OBJLoader().loadAsync(url, (e) => e.total && onProgress(e.loaded / e.total));
     if (this.disposed) return;
     group.updateMatrixWorld(true);
-    const center = new THREE.Box3().setFromObject(group).getCenter(new THREE.Vector3());
+    const bounds = new THREE.Box3().setFromObject(group);
+    const center = bounds.getCenter(new THREE.Vector3());
+    // Cada programa exporta en su escala (metros, cm…): se lleva siempre al mismo alto para que la cámara la encuadre igual
+    const dims = bounds.getSize(new THREE.Vector3());
+    const fit = Math.min(MODEL_HEIGHT / (dims.y || 1), (MODEL_HEIGHT * 1.35) / (Math.max(dims.x, dims.z) || 1));
 
     const all: THREE.Mesh[] = [];
     group.traverse((o) => {
@@ -105,10 +119,12 @@ export class ShirtEngine {
     if (!all.length || !all[0].geometry.getAttribute("uv")) throw new Error("El modelo no tiene coordenadas de textura");
 
     const widest = extent.get(all[0])!;
-    all.forEach((m) => {
-      m.geometry.applyMatrix4(m.matrixWorld).translate(-center.x, -center.y, -center.z);
+    all.forEach((m, i) => {
+      m.geometry.applyMatrix4(m.matrixWorld).translate(-center.x, -center.y, -center.z).scale(fit, fit, fit);
       if (!m.geometry.getAttribute("normal")) m.geometry.computeVertexNormals();
-      const mesh = new THREE.Mesh(m.geometry, extent.get(m)! > widest * 0.25 ? this.material : this.buttons);
+      // Los objetos llamados "herraje_..." (cremalleras, cordones) no son tela aunque sean largos
+      const fabric = i === 0 || (extent.get(m)! > widest * 0.25 && !/^herraje/i.test(m.name));
+      const mesh = new THREE.Mesh(m.geometry, fabric ? this.material : this.buttons);
       this.meshes.push(mesh);
       this.scene.add(mesh);
     });
@@ -122,7 +138,9 @@ export class ShirtEngine {
     this.dirtyTexture = true;
   }
 
-  // Se mide en el 40 % inferior, donde ya no hay mangas
+  // Se mide en el 40 % inferior, por franjas. En manga larga los puños también bajan hasta ahí: en cada franja
+  // solo cuenta la tela continua que cruza el centro (la manga queda separada por un hueco), y se descartan
+  // las franjas de la sisa, donde manga y cuerpo se juntan y el ancho se dispara.
   private measureBody() {
     const { pos } = this.shirt!.data;
     let low = Infinity, high = -Infinity;
@@ -130,14 +148,28 @@ export class ShirtEngine {
       low = Math.min(low, pos[i]);
       high = Math.max(high, pos[i]);
     }
-    const top = low + (high - low) * 0.4;
-    let left = Infinity, right = -Infinity;
+    const SLICES = 20;
+    const step = ((high - low) * 0.4) / SLICES;
+    const gap = (high - low) * 0.03;
+    const rows: number[][] = Array.from({ length: SLICES }, () => []);
     for (let i = 0; i < pos.length; i += 3) {
-      if (pos[i + 1] > top) continue;
-      left = Math.min(left, pos[i]);
-      right = Math.max(right, pos[i]);
+      const s = Math.floor((pos[i + 1] - low) / step);
+      if (s < SLICES) rows[s].push(pos[i]);
     }
-    return right > left ? right - left : 37;
+    const widths: number[] = [];
+    for (const xs of rows) {
+      if (xs.length < 8) continue;
+      xs.sort((a, b) => a - b);
+      let c = 0;
+      while (c < xs.length - 1 && Math.abs(xs[c + 1]) < Math.abs(xs[c])) c++; // el más cercano al centro
+      let l = c, r = c;
+      while (l > 0 && xs[l] - xs[l - 1] < gap) l--;
+      while (r < xs.length - 1 && xs[r + 1] - xs[r] < gap) r++;
+      widths.push(xs[r] - xs[l]);
+    }
+    if (!widths.length) return 37;
+    const median = [...widths].sort((a, b) => a - b)[Math.floor(widths.length / 2)];
+    return Math.max(...widths.filter((w) => w <= median * 1.15)) || 37;
   }
 
   sync(layers: Layer[], selected: string | null, base: { color: string; acid: boolean }) {
@@ -239,8 +271,23 @@ export class ShirtEngine {
   }
 
   private onDown = (e: PointerEvent) => {
-    if (!e.isPrimary || e.button !== 0) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     this.flight = null;
+
+    // Segundo dedo con un diseño elegido: pellizcar cambia su tamaño y su giro (y no el zoom de la cámara)
+    const layer0 = this.layers.find((l) => l.id === (this.dragging ?? this.selected));
+    if (this.pointers.size === 2 && layer0 && this.events.onTransform) {
+      const [a, b] = [...this.pointers.values()];
+      this.pinch = { id: layer0.id, d0: Math.hypot(b.x - a.x, b.y - a.y) || 1, a0: Math.atan2(b.y - a.y, b.x - a.x), w0: layer0.width, r0: layer0.rotation };
+      this.dragging = null;
+      this.controls.enabled = false;
+      this.renderer.domElement.setPointerCapture(e.pointerId);
+      e.stopImmediatePropagation();
+      return;
+    }
+    if (this.pointers.size > 1) return;
+
     const h = this.pickEvent(e);
     const layer = h && [...this.layers].reverse().find((l) => l.placement.island === h.island && insideLayer(l.placement, l.width, layerHeight(l), l.rotation, h.u, h.v));
     this.events.onSelect(layer ? layer.id : null);
@@ -251,15 +298,34 @@ export class ShirtEngine {
   };
 
   private onPointerMove = (e: PointerEvent) => {
-    if (!this.dragging || !e.isPrimary) return;
+    if (!this.pointers.has(e.pointerId)) return;
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.pinch && this.pointers.size >= 2) {
+      const [a, b] = [...this.pointers.values()];
+      const d = Math.hypot(b.x - a.x, b.y - a.y);
+      let turn = ((Math.atan2(b.y - a.y, b.x - a.x) - this.pinch.a0) * 180) / Math.PI;
+      turn = ((turn + 540) % 360) - 180;
+      let rotation = Math.round(this.pinch.r0 + turn);
+      rotation = ((rotation + 540) % 360) - 180;
+      this.events.onTransform?.(this.pinch.id, (this.pinch.w0 * d) / this.pinch.d0, rotation);
+      return;
+    }
+    if (!this.dragging) return;
     const p = this.pickEvent(e)?.placement();
     if (p) this.events.onMove(this.dragging, p);
   };
 
   private onUp = (e: PointerEvent) => {
-    if (!e.isPrimary) return;
-    this.dragging = null;
-    this.controls.enabled = true;
+    this.pointers.delete(e.pointerId);
+    if (this.pinch) {
+      if (this.pointers.size < 2) this.pinch = null;
+      if (this.pointers.size === 0) this.controls.enabled = true;
+      return;
+    }
+    if (this.pointers.size === 0) {
+      this.dragging = null;
+      this.controls.enabled = true;
+    }
   };
 
   // ---------- Dibujo ----------
