@@ -52,6 +52,13 @@ export function Designer({ product, modelUrl }: { product: Product; modelUrl: st
   // Límites del ancho de un diseño, en unidades del modelo. El motor los lee al pellizcar
   const limits = useRef({ min: 1, max: 40 });
 
+  // Al entrar desde otra página, Next deja la prenda pegada al borde de arriba y la cabecera fija tapa sus botones.
+  // Se vuelve arriba del todo: cabecera y prenda enteras a la vista
+  useEffect(() => {
+    const t = setTimeout(() => window.scrollTo({ top: 0 }), 0);
+    return () => clearTimeout(t);
+  }, []);
+
   // Three.js solo se descarga al entrar en el diseñador
   useEffect(() => {
     let alive = true;
